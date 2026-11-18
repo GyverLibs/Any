@@ -28,24 +28,27 @@ enum class AType : uint8_t { None, Bool, Int, Uint, Float, Str, CStr, String, FS
 ### Any
 ```cpp
 // ПОДКЛЮЧЕНИЕ ДАННЫХ
-// указанный тип
-Any(AType type, void* p, uint16_t size = 0);
+Any(nullptr_t);
+Any(AType type, const void* p, uint16_t size = 0);
 
 // бинарные
-static Any bin(T* p);
-static Any bin(void* p, uint16_t size);
+template <typename T>
+static Any bin(T* const& p);
+template <typename T, size_t N>
+static Any bin(T (&arr)[N]);
+static Any bin(const void* p, uint16_t size);
 
 // строки
 Any(String* p);
-Any(String& s);
-Any(char* p);
-Any(__FlashStringHelper* p);
-Any(char* p, uint16_t len);             // len не считая \0
-Any(PGM_P p, uint16_t len, bool pgm);   // len не считая \0
-Any(char* p, size_t cap, uint16_t len); // len не считая \0
+Any(const String& s);
+Any(String&&) = delete;
+
+Any(const char* p);
+Any(const __FlashStringHelper* p);
 
 template <size_t N>
 Any(char (&arr)[N]);
+Any(char* p, uint16_t cap);  // cap включает место под нулевой терминатор
 
 // числа
 Any(bool* p);
@@ -113,7 +116,7 @@ void printTo(Print& p);
 // в String-строку (целые до 32 бит)
 String toString();
 
-// получить нуль-терминированную RAM-строку
+// нуль-терминированная RAM-строка
 char* c_str();
 
 // получить как int (для числовых типов)

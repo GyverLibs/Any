@@ -26,15 +26,12 @@ enum class AType : uint8_t {
 class Any {
    public:
     Any(Any&& other) : _p(other._p), _size(other._size), _type(other._type) {
-        if (other._p == &other._l) {
-            memcpy(&_l, &other._l, other._size + (other._type == AType::CStr));
-            _p = &_l;
-        } else {
-            _cap = other._cap;
+        if (other._p == &other._b) {
+            memcpy(&_b, &other._b, sizeof(other._ul));
+            _p = &_b;
         }
 
         other._p = nullptr;
-        other._cap = 0;
         other._size = 0;
         other._type = AType::None;
     }
@@ -48,21 +45,21 @@ class Any {
     Any(AType type, const void* p, uint16_t size = 0) : _p(p), _size(p ? size : 0), _type(p ? type : AType::None) {}
 
     template <typename T>
-    static Any bin(T* p) { return bin(p, sizeof(T)); }
-    static Any bin(void* p, uint16_t size) { return Any(AType::Bin, p, size); }
+    static Any bin(T* const& p) { return bin(p, sizeof(T)); }
+    template <typename T, size_t N>
+    static Any bin(T (&arr)[N]) { return bin(arr, sizeof(arr)); }
+    static Any bin(const void* p, uint16_t size) { return Any(AType::Bin, p, size); }
 
-    Any(String* p) : _p(p), _type(p ? AType::String : AType::None) {}
-    Any(const String& s) : Any(s.c_str(), s.length()) {}
+    Any(String* p) : Any(AType::String, p) {}
+    Any(const String& s) : Any(s.c_str()) {}
+    Any(String&&) = delete;
 
-    Any(const char* p) : Any(p, p ? strlen(p) : 0) {}
-    Any(const char* p, uint16_t len) : Any(AType::CStr, p, len) {}  // len не считая \0
-
-    Any(const __FlashStringHelper* p) : Any(AType::FStr, p, p ? strlen_P((PGM_P)p) : 0) {}
-    Any(PGM_P p, uint16_t len, bool pgm) : Any(pgm ? AType::FStr : AType::CStr, p, len) {}  // len не считая \0
+    Any(const char* p) : Any(AType::CStr, p) {}
+    Any(const __FlashStringHelper* p) : Any(AType::FStr, p) {}
 
     template <size_t N>
-    Any(char (&arr)[N]) : Any(arr, N, strnlen(arr, N)) {}
-    Any(char* p, size_t cap, uint16_t len) : Any(AType::Str, p, len) { _cap = cap; }  // len не считая \0
+    Any(char (&arr)[N]) : Any(arr, N) {}
+    Any(char* p, uint16_t cap) : Any(AType::Str, p, cap) {}  // cap включает место под нулевой терминатор
 
     Any(bool* p) : Any(AType::Bool, p, sizeof(bool)) {}
     Any(signed char* p) : Any(AType::Int, p, sizeof(char)) {}
@@ -78,7 +75,7 @@ class Any {
     Any(float* p) : Any(AType::Float, p, sizeof(float)) {}
 
     Any(bool v) : Any(&_b) { _b = v; }
-    Any(char v) : Any(&_c, 1) { _us = uint8_t(v); }  // terminate
+    Any(char v) : Any(AType::CStr, &_c) { _us = uint8_t(v); }  // terminate
     Any(signed char v) : Any(&_sc) { _sc = v; }
     Any(unsigned char v) : Any(&_uc) { _uc = v; }
     Any(short v) : Any(&_s) { _s = v; }
@@ -94,12 +91,18 @@ class Any {
 
     // валидность
     explicit operator bool() const {
-        return _p && _type != AType::None;
+        return _type != AType::None;
     }
 
     // длина строк, размер int и bin
     uint16_t size() const {
-        return (_type == AType::String) ? (_p ? ((String*)_p)->length() : 0) : _size;
+        switch (_type) {
+            case AType::Str:
+            case AType::CStr: return strlen((const char*)_p);
+            case AType::FStr: return strlen_P((PGM_P)_p);
+            case AType::String: return ((String*)_p)->length();
+            default: return _size;
+        }
     }
 
     // тип
@@ -112,12 +115,6 @@ class Any {
         return _type == AType::String || _type == AType::Str || _type == AType::CStr;
     }
 
-    // строка терминирована
-    bool isTerminated() const {
-        if (_type == AType::Str) return _size < _cap && ((const char*)_p)[_size] == 0;
-        return _type == AType::String || _type == AType::CStr;
-    }
-
     // число
     bool isInt() const {
         return _type == AType::Int || _type == AType::Uint;
@@ -125,19 +122,28 @@ class Any {
 
     // указатель на данные
     const void* data() const {
-        return (_type == AType::String && _p) ? ((String*)_p)->c_str() : _p;
+        return _type == AType::String ? ((String*)_p)->c_str() : _p;
+    }
+
+    // нуль-терминированная RAM-строка
+    const char* c_str() const {
+        switch (_type) {
+            case AType::Str:
+            case AType::CStr: return (const char*)_p;
+            case AType::String: return ((String*)_p)->c_str();
+            default: return "";
+        }
     }
 
     // MARK: convert
 
     // записать в
     bool writeTo(Any& dst) const {
-        if (!_p || !dst._p) return false;
         switch (_type) {
             case AType::String:
                 switch (dst._type) {
                     case AType::Str:
-                        return strToStr(data(), size(), false, (char*)dst._p, dst._cap, dst._size);
+                        return strToStr(data(), size(), false, (char*)dst._p, dst._size);
 
                     case AType::String:
                         *(String*)dst._p = *(String*)_p;
@@ -150,7 +156,7 @@ class Any {
             case AType::FStr:
                 switch (dst._type) {
                     case AType::Str:
-                        return strToStr(_p, _size, true, (char*)dst._p, dst._cap, dst._size);
+                        return strToStr(_p, size(), true, (char*)dst._p, dst._size);
 
                     case AType::String:
                         *(String*)dst._p = (const __FlashStringHelper*)_p;
@@ -164,10 +170,9 @@ class Any {
             case AType::CStr:
                 switch (dst._type) {
                     case AType::Str:
-                        return strToStr(_p, _size, false, (char*)dst._p, dst._cap, dst._size);
+                        return strToStr(_p, size(), false, (char*)dst._p, dst._size);
 
                     case AType::String: {
-                        if (!isTerminated()) return false;
                         *(String*)dst._p = (const char*)_p;
                         return true;
                     }
@@ -221,7 +226,7 @@ class Any {
                     }
 
                     case AType::Float: {
-                        float f = (_type == AType::Int) ? float(toInt()) : float(toUint());
+                        float f = (_type == AType::Int) ? float(toInt()) : float(toUint());  // todo 64
                         // float f = (_type == AType::Int) ? float(toInt64()) : float(toUint64());
                         memcpy((void*)dst._p, &f, sizeof(f));
                         return true;
@@ -249,7 +254,6 @@ class Any {
     // Записать в совместимый базовый тип:
     // Str/CStr -> Str/String, Int/Uint -> Int/Uint, остальные без преобразования
     bool writeToSame(Any& dst) const {
-        if (!_p || !dst._p) return false;
         switch (_type) {
             case AType::Int:
             case AType::Uint:
@@ -260,10 +264,9 @@ class Any {
             case AType::Str:
             case AType::CStr:
                 if (dst._type == AType::Str) {
-                    return strToStr(_p, _size, false, (char*)dst._p, dst._cap, dst._size);
+                    return strToStr(_p, size(), false, (char*)dst._p, dst._size);
                 }
                 if (dst._type == AType::String) {
-                    if (!isTerminated()) return false;
                     *(String*)dst._p = (const char*)_p;
                     return true;
                 }
@@ -291,7 +294,7 @@ class Any {
 
     // прочитать из строки (в Str/String/Int/Uint/Float)
     bool readFromStr(const char* s) {
-        if (!s || !_p) return false;
+        if (!s) return false;
 
         switch (_type) {
             case AType::Int:
@@ -316,7 +319,7 @@ class Any {
             }
 
             case AType::Str:
-                return strToStr(s, strlen(s), false, (char*)_p, _cap, _size);
+                return strToStr(s, strlen(s), false, (char*)_p, _size);
 
             case AType::String:
                 *(String*)_p = s;
@@ -381,7 +384,7 @@ class Any {
     String toString() const {
         switch (_type) {
             case AType::Str:
-            case AType::CStr: return isTerminated() ? String((const char*)_p) : String();
+            case AType::CStr: return String((const char*)_p);
             case AType::String: return *(String*)_p;
             case AType::FStr: return String((const __FlashStringHelper*)_p);
             case AType::Bool: return String(*(bool*)_p);
@@ -389,16 +392,6 @@ class Any {
             case AType::Int: return String(toInt());
             case AType::Uint: return String(toUint());
             default: return String();
-        }
-    }
-
-    // Получить нуль-терминированную RAM-строку.
-    const char* c_str() const {
-        switch (_type) {
-            case AType::Str: return isTerminated() ? (const char*)_p : "";
-            case AType::CStr: return (const char*)_p;
-            case AType::String: return ((String*)_p)->c_str();
-            default: return "";
         }
     }
 
@@ -462,17 +455,17 @@ class Any {
     float toFloat() const {
         switch (_type) {
             case AType::Float: return *(float*)_p;
+            case AType::Int: return float(toInt());  // todo 64
             case AType::Uint: return float(toUint());
             default: return toInt();
         }
     }
 
     // MARK: utils
-    static bool strToStr(const void* src, uint16_t size, bool pgm, char* dst, size_t cap, uint16_t& wrote) {
-        wrote = 0;
+    static bool strToStr(const void* src, uint16_t size, bool pgm, char* dst, size_t cap) {
         if (!dst || !cap || !src) return false;
 
-        wrote = size < cap ? size : uint16_t(cap - 1);
+        size_t wrote = size < cap ? size : cap - 1;
         if (wrote) pgm ? memcpy_P(dst, src, wrote) : memcpy(dst, src, wrote);
         dst[wrote] = 0;
         return wrote == size;
@@ -540,13 +533,12 @@ class Any {
     template <typename T>
     T _read() const {
         T v = T();
-        if (_p) memcpy(&v, _p, sizeof(v));
+        memcpy(&v, _p, sizeof(v));
         return v;
     }
 
     const void* _p = nullptr;
     union {
-        size_t _cap = 0;
         bool _b;
         char _c;
         signed char _sc;
