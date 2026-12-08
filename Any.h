@@ -1,5 +1,11 @@
 #pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#ifdef ARDUINO
 #include <Arduino.h>
+#endif
 
 // [src -> dest]
 // String -> Str / String
@@ -41,8 +47,18 @@ class Any {
     // MARK: ctr
 
     Any() {}
-    Any(nullptr_t) {}
-    Any(AType type, const void* p, uint16_t size = 0) : _p(p), _size(p ? size : 0), _type(p ? type : AType::None) {}
+    Any(decltype(nullptr)) {}
+    Any(AType type, const void* p) : Any(type, p, type == AType::CStr || type == AType::FStr ? unknownSize : 0) {}
+
+    Any(AType type, const void* p, uint16_t size) : _p(p), _size(p ? size : 0), _type(p ? type : AType::None) {
+#ifndef ARDUINO
+        if (_type == AType::String || _type == AType::FStr) {
+            _p = nullptr;
+            _size = 0;
+            _type = AType::None;
+        }
+#endif
+    }
 
     template <typename T>
     static Any bin(T* const& p) { return bin(p, sizeof(T)); }
@@ -50,16 +66,23 @@ class Any {
     static Any bin(T (&arr)[N]) { return bin(arr, sizeof(arr)); }
     static Any bin(const void* p, uint16_t size) { return Any(AType::Bin, p, size); }
 
+#ifdef ARDUINO
     Any(String* p) : Any(AType::String, p) {}
-    Any(const String& s) : Any(s.c_str()) {}
+    Any(const String& s) : Any(s.c_str(), s.length()) {}
     Any(String&&) = delete;
 
-    Any(const char* p) : Any(AType::CStr, p) {}
-    Any(const __FlashStringHelper* p) : Any(AType::FStr, p) {}
+    Any(const __FlashStringHelper* p) : Any(AType::FStr, p) {}                     // длина вычисляется лениво и кешируется, строка не должна менять длину
+    Any(const __FlashStringHelper* p, uint16_t len) : Any(AType::FStr, p, len) {}  // len - длина строки без нулевого терминатора
+#endif
+
+    Any(const char* p) : Any(AType::CStr, p) {}                     // длина вычисляется лениво и кешируется, строка не должна менять длину
+    Any(const char* p, uint16_t len) : Any(AType::CStr, p, len) {}  // len - длина строки без нулевого терминатора
 
     template <size_t N>
     Any(char (&arr)[N]) : Any(arr, N) {}
     Any(char* p, uint16_t cap) : Any(AType::Str, p, cap) {}  // cap включает место под нулевой терминатор
+
+    Any(char v) : Any(AType::CStr, &_c, v ? 1 : 0) { _us = uint8_t(v); }  // terminate
 
     Any(bool* p) : Any(AType::Bool, p, sizeof(bool)) {}
     Any(signed char* p) : Any(AType::Int, p, sizeof(char)) {}
@@ -75,7 +98,6 @@ class Any {
     Any(float* p) : Any(AType::Float, p, sizeof(float)) {}
 
     Any(bool v) : Any(&_b) { _b = v; }
-    Any(char v) : Any(AType::CStr, &_c) { _us = uint8_t(v); }  // terminate
     Any(signed char v) : Any(&_sc) { _sc = v; }
     Any(unsigned char v) : Any(&_uc) { _uc = v; }
     Any(short v) : Any(&_s) { _s = v; }
@@ -97,10 +119,15 @@ class Any {
     // длина строк, размер int и bin
     uint16_t size() const {
         switch (_type) {
-            case AType::Str:
-            case AType::CStr: return strlen((const char*)_p);
-            case AType::FStr: return strlen_P((PGM_P)_p);
+            case AType::CStr: return (_size == unknownSize) ? (_size = strlen((const char*)_p)) : _size;
+            case AType::Str: {
+                const char* end = (const char*)memchr(_p, 0, _size);
+                return end ? end - (const char*)_p : _size;
+            }
+#ifdef ARDUINO
+            case AType::FStr: return (_size == unknownSize) ? (_size = strlen_P((PGM_P)_p)) : _size;
             case AType::String: return ((String*)_p)->length();
+#endif
             default: return _size;
         }
     }
@@ -122,7 +149,10 @@ class Any {
 
     // указатель на данные
     const void* data() const {
-        return _type == AType::String ? ((String*)_p)->c_str() : _p;
+#ifdef ARDUINO
+        if (_type == AType::String) return ((String*)_p)->c_str();
+#endif
+        return _p;
     }
 
     // нуль-терминированная RAM-строка
@@ -130,7 +160,9 @@ class Any {
         switch (_type) {
             case AType::Str:
             case AType::CStr: return (const char*)_p;
+#ifdef ARDUINO
             case AType::String: return ((String*)_p)->c_str();
+#endif
             default: return "";
         }
     }
@@ -140,10 +172,11 @@ class Any {
     // записать в
     bool writeTo(Any& dst) const {
         switch (_type) {
+#ifdef ARDUINO
             case AType::String:
                 switch (dst._type) {
                     case AType::Str:
-                        return strToStr(data(), size(), false, (char*)dst._p, dst._size);
+                        return strToStr(data(), size(), false, (char*)dst._p, dst._size);  // data() это String::c_str, size() - String::length
 
                     case AType::String:
                         *(String*)dst._p = *(String*)_p;
@@ -166,16 +199,19 @@ class Any {
                         return false;
                 }
 
+#endif
             case AType::Str:
             case AType::CStr:
                 switch (dst._type) {
                     case AType::Str:
                         return strToStr(_p, size(), false, (char*)dst._p, dst._size);
 
+#ifdef ARDUINO
                     case AType::String: {
                         *(String*)dst._p = (const char*)_p;
                         return true;
                     }
+#endif
 
                     default:
                         return false;
@@ -266,10 +302,12 @@ class Any {
                 if (dst._type == AType::Str) {
                     return strToStr(_p, size(), false, (char*)dst._p, dst._size);
                 }
+#ifdef ARDUINO
                 if (dst._type == AType::String) {
                     *(String*)dst._p = (const char*)_p;
                     return true;
                 }
+#endif
                 return false;
 
             case AType::Bool:
@@ -321,9 +359,11 @@ class Any {
             case AType::Str:
                 return strToStr(s, strlen(s), false, (char*)_p, _size);
 
+#ifdef ARDUINO
             case AType::String:
                 *(String*)_p = s;
                 return true;
+#endif
 
             default:
                 return false;
@@ -335,6 +375,7 @@ class Any {
         return src.writeTo(*this);
     }
 
+#ifdef ARDUINO
     // MARK: export
 
     // напечатать в (целые до 32 бит)
@@ -394,6 +435,8 @@ class Any {
             default: return String();
         }
     }
+
+#endif
 
     // получить как int (для числовых типов)
     int32_t toInt() const {
@@ -466,7 +509,11 @@ class Any {
         if (!dst || !cap || !src) return false;
 
         size_t wrote = size < cap ? size : cap - 1;
+#ifdef ARDUINO
         if (wrote) pgm ? memcpy_P(dst, src, wrote) : memcpy(dst, src, wrote);
+#else
+        if (wrote) memcpy(dst, src, wrote);
+#endif
         dst[wrote] = 0;
         return wrote == size;
     }
@@ -551,6 +598,8 @@ class Any {
         unsigned long _ul;
         float _f;
     };
-    uint16_t _size = 0;
+
+    static constexpr uint16_t unknownSize = 0xffff;
+    mutable uint16_t _size = 0;
     AType _type = AType::None;
 };
