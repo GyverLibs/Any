@@ -31,20 +31,24 @@ enum class AType : uint8_t {
 
 class Any {
    public:
-    Any(const Any& other) : _p(other._p), _size(other._size), _type(other._type) {
-        if (other._p == &other._b) {
+    Any(const Any& other) {
+        *this = other;
+    }
+
+    Any& operator=(const Any& other) {
+        if (this == &other) return *this;
+
+        _p = other._p;
+        _size = other._size;
+        _type = other._type;
+
+        if (_p == &other._b) {
             memcpy(&_b, &other._b, sizeof(other._ul));
             _p = &_b;
         }
 
+        return *this;
     }
-    Any(Any&& other) : Any(static_cast<const Any&>(other)) {
-        other._p = nullptr;
-        other._size = 0;
-        other._type = AType::None;
-    }
-    Any& operator=(const Any&) = delete;
-    Any& operator=(Any&&) = delete;
 
     // MARK: ctr
 
